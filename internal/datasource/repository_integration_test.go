@@ -98,7 +98,7 @@ func resetDB(t *testing.T, pool *pgxpool.Pool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if _, err := pool.Exec(ctx, "TRUNCATE TABLE games, users;"); err != nil {
+	if _, err := pool.Exec(ctx, "TRUNCATE TABLE games, users, tokens_blacklist;"); err != nil {
 		t.Fatalf("truncate tables: %v", err)
 	}
 }
@@ -327,7 +327,7 @@ func TestGameRepositoryCRUDAndQueriesIntegration(t *testing.T) {
 			finDraw.UUID, fin1.UUID, finishedP1[0].UUID, finishedP1[1].UUID)
 	}
 
-	// GetLeaderboard: p1 (1 win, 1 draw -> 1.0), p2 (1 win, 1 loss -> 1.0), p3 (0 wins, 2 non-wins -> 0.0)
+	// GetLeaderboard: p1 (1 win, 1 draw (+1) -> 0.5), p2 (1 win, 1 loss (+1) -> 0.5), p3 (0 wins, 2 non-wins -> 0.0)
 	lb, err := gameRepo.GetLeaderboard(ctx, 2)
 	if err != nil {
 		t.Fatalf("GetLeaderboard: %v", err)
@@ -641,5 +641,58 @@ func TestGameServiceWithPostgresConcurrencyIntegration(t *testing.T) {
 	}
 	if persistedBot.F.Grid != res.F.Grid {
 		t.Fatalf("persisted bot grid mismatch: got %+v, want %+v", persistedBot.F.Grid, res.F.Grid)
+	}
+}
+
+func TestTokenBlacklistRepositoryIntegration(t *testing.T) {
+	pool := requireTestPool(t)
+	resetDB(t, pool)
+
+	repo := &TokenBlacklistRepository{Data: pool}
+	ctx := context.Background()
+
+	activeJTI := uuid.NewString()
+	expiredJTI := uuid.NewString()
+
+	if err := repo.AddToBlacklist(ctx, activeJTI, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("AddToBlacklist(active): %v", err)
+	}
+
+	err := repo.AddToBlacklist(ctx, activeJTI, time.Now().Add(time.Hour))
+	var inBlacklistErr *domain.TokenInBlacklist
+	if !errors.As(err, &inBlacklistErr) {
+		t.Fatalf("expected TokenInBlacklist on duplicate insert, got %v", err)
+	}
+
+	if err := repo.AddToBlacklist(ctx, expiredJTI, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatalf("AddToBlacklist(expired): %v", err)
+	}
+
+	blacklisted, err := repo.IsBlacklisted(ctx, activeJTI)
+	if err != nil {
+		t.Fatalf("IsBlacklisted(active): %v", err)
+	}
+	if !blacklisted {
+		t.Fatalf("expected activeJTI to be blacklisted")
+	}
+
+	blacklistedExpired, err := repo.IsBlacklisted(ctx, expiredJTI)
+	if err != nil {
+		t.Fatalf("IsBlacklisted(expired): %v", err)
+	}
+	if blacklistedExpired {
+		t.Fatalf("expected expiredJTI not to be treated as active blacklist entry")
+	}
+
+	if err := repo.DeleteExpired(ctx); err != nil {
+		t.Fatalf("DeleteExpired: %v", err)
+	}
+
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM tokens_blacklist`).Scan(&count); err != nil {
+		t.Fatalf("count tokens_blacklist: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected 1 remaining row after DeleteExpired, got %d", count)
 	}
 }

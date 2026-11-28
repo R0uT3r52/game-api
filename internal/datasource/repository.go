@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"game-api/internal/domain"
 	"os"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -100,7 +101,7 @@ func (r *GameRepository) GetLeaderboard(ctx context.Context, limit int64) ([]dom
 		SELECT player_uuid, player_login,
 		ROUND(
 			COUNT(CASE WHEN winner_uuid = player_uuid THEN 1 END)::NUMERIC /
-			COALESCE(NULLIF(COUNT(CASE WHEN winner_uuid != player_uuid OR winner_uuid IS NULL THEN 1 END), 0), 1),
+			(COUNT(CASE WHEN winner_uuid != player_uuid OR winner_uuid IS NULL THEN 1 END) + 1),
 			2
 		)::FLOAT AS winrate
 		FROM user_games
@@ -351,5 +352,44 @@ func (ur *UserRepository) SaveUser(ctx context.Context, u domain.User) error {
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return &domain.UserAlreadyExistsError{Login: u.Login}
 	}
+	return err
+}
+
+func (tr *TokenBlacklistRepository) AddToBlacklist(ctx context.Context, jti string, expires_at time.Time) error {
+
+	sql := `
+		INSERT INTO tokens_blacklist(uuid, expires_at)
+		VALUES ($1, $2)
+		ON CONFLICT (uuid) DO NOTHING;
+	`
+
+	tag, err := tr.Data.Exec(ctx, sql, jti, expires_at)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return &domain.TokenInBlacklist{JTI: jti}
+	}
+
+	return nil
+}
+
+func (tr *TokenBlacklistRepository) IsBlacklisted(ctx context.Context, jti string) (bool, error) {
+
+	var exists bool
+
+	sql := `
+		SELECT EXISTS(SELECT 1 FROM tokens_blacklist WHERE uuid=$1 AND expires_at > NOW());
+	`
+
+	err := tr.Data.QueryRow(ctx, sql, jti).Scan(&exists)
+
+	return exists, err
+}
+
+func (tr *TokenBlacklistRepository) DeleteExpired(ctx context.Context) error {
+	sql := `DELETE FROM tokens_blacklist WHERE expires_at < NOW();`
+
+	_, err := tr.Data.Exec(ctx, sql)
 	return err
 }

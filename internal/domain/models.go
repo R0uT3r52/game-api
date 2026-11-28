@@ -87,6 +87,7 @@ type User struct {
 }
 
 type AuthService struct {
-	UserSvc     UserServiceInterface
-	JwtProvider JwtProviderInterface
+	UserSvc              UserServiceInterface
+	JwtProvider          JwtProviderInterface
+	JwtBlacklistProvider TokenBlacklistRepositoryInterface
 }
