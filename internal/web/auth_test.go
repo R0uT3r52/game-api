@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -44,6 +45,33 @@ func (m *MockUserService) SaveUser(ctx context.Context, u domain.User) error {
 	return nil
 }
 
+type MockBlacklistRepo struct {
+	tokens map[string]time.Time
+}
+
+func (m *MockBlacklistRepo) AddToBlacklist(ctx context.Context, jti string, expiresAt time.Time) error {
+	if m.tokens == nil {
+		m.tokens = make(map[string]time.Time)
+	}
+	if _, exists := m.tokens[jti]; exists {
+		return &domain.TokenInBlacklist{JTI: jti}
+	}
+	m.tokens[jti] = expiresAt
+	return nil
+}
+
+func (m *MockBlacklistRepo) IsBlacklisted(ctx context.Context, jti string) (bool, error) {
+	exp, exists := m.tokens[jti]
+	if !exists {
+		return false, nil
+	}
+	return exp.After(time.Now()), nil
+}
+
+func (m *MockBlacklistRepo) DeleteExpired(ctx context.Context) error {
+	return nil
+}
+
 type dummyHandler struct{}
 
 func (h *dummyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +98,8 @@ func TestAuthFlow(t *testing.T) {
 	ctx := context.Background()
 	userSvc := &MockUserService{users: make(map[string]domain.User)}
 	jwtProvider := setupWebJwtProvider(t)
-	authSvc := &domain.AuthService{UserSvc: userSvc, JwtProvider: jwtProvider}
+	blacklist := &MockBlacklistRepo{tokens: make(map[string]time.Time)}
+	authSvc := &domain.AuthService{UserSvc: userSvc, JwtProvider: jwtProvider, JwtBlacklistProvider: blacklist}
 	handler := web.NewUserHandler(authSvc)
 	authenticator := web.NewUserAuthenticator(jwtProvider)
 
@@ -301,12 +330,28 @@ func TestAuthFlow(t *testing.T) {
 	if refreshedRefResp.RefreshToken == "" {
 		t.Errorf("Expected new non-empty RefreshToken")
 	}
+
+	// 15. Reusing rotated refresh token must return 401
+	req = httptest.NewRequest(http.MethodPost, "/refresh-acc", bytes.NewBuffer(refJSON))
+	rec = httptest.NewRecorder()
+	handler.UpdateAccessToken(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("Expected 401 Unauthorized reusing rotated refresh token on /refresh-acc, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/refresh-ref", bytes.NewBuffer(refJSON))
+	rec = httptest.NewRecorder()
+	handler.UpdateRefreshToken(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("Expected 401 Unauthorized reusing rotated refresh token on /refresh-ref, got %d", rec.Code)
+	}
 }
 
 func TestAuthEdgeCases(t *testing.T) {
 	userSvc := &MockUserService{users: make(map[string]domain.User)}
 	jwtProvider := setupWebJwtProvider(t)
-	authSvc := &domain.AuthService{UserSvc: userSvc, JwtProvider: jwtProvider}
+	blacklist := &MockBlacklistRepo{tokens: make(map[string]time.Time)}
+	authSvc := &domain.AuthService{UserSvc: userSvc, JwtProvider: jwtProvider, JwtBlacklistProvider: blacklist}
 	handler := web.NewUserHandler(authSvc)
 	authenticator := web.NewUserAuthenticator(jwtProvider)
 

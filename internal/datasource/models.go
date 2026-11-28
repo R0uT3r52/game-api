@@ -58,3 +58,7 @@ type UserModel struct {
 type UserRepository struct {
 	Data *pgxpool.Pool
 }
+
+type TokenBlacklistRepository struct {
+	Data *pgxpool.Pool
+}

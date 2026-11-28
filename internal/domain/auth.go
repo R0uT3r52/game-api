@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"os"
 	"time"
 
@@ -90,6 +91,20 @@ func (au *AuthService) UpdateAccessToken(ctx context.Context, refreshToken strin
 		return nil, err
 	}
 
+	jti, err := au.JwtProvider.GetJTIFromToken(refreshToken)
+	if err != nil {
+		return nil, err
+	}
+
+	blacklisted, err := au.JwtBlacklistProvider.IsBlacklisted(ctx, jti)
+	if err != nil {
+		return nil, err
+	}
+
+	if blacklisted {
+		return nil, &InvalidTokenError{}
+	}
+
 	uuid, err := au.JwtProvider.GetUUIDFromToken(refreshToken)
 	if err != nil {
 		return nil, err
@@ -126,6 +141,25 @@ func (au *AuthService) UpdateRefreshToken(ctx context.Context, refreshToken stri
 		return nil, err
 	}
 
+	refJTI, err := au.JwtProvider.GetJTIFromToken(refreshToken)
+	if err != nil {
+		return nil, err
+	}
+
+	blacklisted, err := au.JwtBlacklistProvider.IsBlacklisted(ctx, refJTI)
+	if err != nil {
+		return nil, err
+	}
+
+	if blacklisted {
+		return nil, &InvalidTokenError{}
+	}
+
+	refExp, err := au.JwtProvider.GetEXPFromToken(refreshToken)
+	if err != nil {
+		return nil, err
+	}
+
 	uuid, err := au.JwtProvider.GetUUIDFromToken(refreshToken)
 	if err != nil {
 		return nil, err
@@ -148,6 +182,15 @@ func (au *AuthService) UpdateRefreshToken(ctx context.Context, refreshToken stri
 	}
 	refTkn, err := au.JwtProvider.GenerateRefreshToken(user)
 	if err != nil {
+		return nil, err
+	}
+
+	err = au.JwtBlacklistProvider.AddToBlacklist(ctx, refJTI, refExp)
+	if err != nil {
+		var e *TokenInBlacklist
+		if errors.As(err, &e) {
+			return nil, &InvalidTokenError{}
+		}
 		return nil, err
 	}
 
@@ -177,6 +220,7 @@ func (jwtp *JwtProvider) GenerateAccessToken(user *User) (string, error) {
 		"uuid":       user.UUID,
 		"exp":        time.Now().Add(time.Hour * 24).Unix(),
 		"token_type": "access",
+		"jti":        uuid.NewString(),
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -189,6 +233,7 @@ func (jwtp *JwtProvider) GenerateRefreshToken(user *User) (string, error) {
 		"uuid":       user.UUID,
 		"exp":        time.Now().Add(24 * 7 * time.Hour).Unix(),
 		"token_type": "refresh",
+		"jti":        uuid.NewString(),
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -196,72 +241,91 @@ func (jwtp *JwtProvider) GenerateRefreshToken(user *User) (string, error) {
 	return token.SignedString(jwtp.secret)
 }
 
-func (jwtp *JwtProvider) ValidateAccessToken(token string) error {
+func (jwtp *JwtProvider) parseClaims(token string) (jwt.MapClaims, error) {
 	tkn, err := jwt.Parse(token, func(t *jwt.Token) (any, error) {
-
 		if t.Method.Alg() != "HS256" {
 			return nil, &InvalidTokenError{}
 		}
-
 		return jwtp.secret, nil
 	})
-
 	if err != nil || !tkn.Valid {
-		return &InvalidTokenError{}
+		return nil, &InvalidTokenError{}
 	}
 
-	tknType, ok := tkn.Claims.(jwt.MapClaims)["token_type"].(string)
+	claims, ok := tkn.Claims.(jwt.MapClaims)
+	if !ok {
+		return nil, &InvalidTokenError{}
+	}
+
+	return claims, nil
+}
+
+func (jwtp *JwtProvider) ValidateAccessToken(token string) error {
+	claims, err := jwtp.parseClaims(token)
+	if err != nil {
+		return err
+	}
+
+	tknType, ok := claims["token_type"].(string)
 	if !ok || tknType != "access" {
 		return &InvalidTokenError{}
 	}
 
-	return err
+	return nil
 }
 
 func (jwtp *JwtProvider) ValidateRefreshToken(token string) error {
-	tkn, err := jwt.Parse(token, func(t *jwt.Token) (any, error) {
-
-		if t.Method.Alg() != "HS256" {
-			return nil, &InvalidTokenError{}
-		}
-
-		return jwtp.secret, nil
-	})
-
-	if err != nil || !tkn.Valid {
-		return &InvalidTokenError{}
+	claims, err := jwtp.parseClaims(token)
+	if err != nil {
+		return err
 	}
 
-	tknType, ok := tkn.Claims.(jwt.MapClaims)["token_type"].(string)
+	tknType, ok := claims["token_type"].(string)
 	if !ok || tknType != "refresh" {
 		return &InvalidTokenError{}
 	}
 
-	return err
+	return nil
 }
 
-func (jwtp *JwtProvider) GetUUIDFromToken(token string) (string, error) {
-	var uuid string
-
-	tkn, err := jwt.Parse(token, func(t *jwt.Token) (any, error) {
-		if t.Method.Alg() != "HS256" {
-			return nil, &InvalidTokenError{}
-		}
-		return jwtp.secret, nil
-	})
-
+func (jwtp *JwtProvider) GetJTIFromToken(token string) (string, error) {
+	claims, err := jwtp.parseClaims(token)
 	if err != nil {
 		return "", err
 	}
 
-	if claims, ok := tkn.Claims.(jwt.MapClaims); ok && tkn.Valid {
-		uuid, ok = claims["uuid"].(string)
-		if !ok {
-			err = &InvalidTokenError{}
-		}
-	} else {
-		err = &InvalidTokenError{}
+	jti, ok := claims["jti"].(string)
+	if !ok || len(jti) == 0 {
+		return "", &InvalidTokenError{}
 	}
 
-	return uuid, err
+	return jti, nil
+}
+
+func (jwtp *JwtProvider) GetEXPFromToken(token string) (time.Time, error) {
+	claims, err := jwtp.parseClaims(token)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	numericDate, err := claims.GetExpirationTime()
+	if err != nil || numericDate == nil {
+		return time.Time{}, &InvalidTokenError{}
+	}
+
+	return numericDate.Time, nil
+}
+
+func (jwtp *JwtProvider) GetUUIDFromToken(token string) (string, error) {
+	claims, err := jwtp.parseClaims(token)
+	if err != nil {
+		return "", err
+	}
+
+	uuid, ok := claims["uuid"].(string)
+	if !ok {
+		return "", &InvalidTokenError{}
+	}
+
+	return uuid, nil
 }

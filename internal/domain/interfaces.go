@@ -1,6 +1,9 @@
 package domain
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type GameRepositoryInterface interface {
 	Save(ctx context.Context, game *Session) error
@@ -12,6 +15,12 @@ type GameRepositoryInterface interface {
 	GetCurrentGames(ctx context.Context, gameUUID, playerUUID string) ([]Session, error)
 	GetFinishedGames(ctx context.Context, playerUUID string) ([]Session, error)
 	GetLeaderboard(ctx context.Context, limit int64) ([]LeaderBoard, error)
+}
+
+type TokenBlacklistRepositoryInterface interface {
+	AddToBlacklist(ctx context.Context, jti string, expires_at time.Time) error
+	IsBlacklisted(ctx context.Context, jti string) (bool, error)
+	DeleteExpired(ctx context.Context) error
 }
 
 type GameServiceInterface interface {
@@ -41,6 +50,8 @@ type JwtProviderInterface interface {
 	ValidateRefreshToken(token string) error
 
 	GetUUIDFromToken(token string) (string, error)
+	GetJTIFromToken(token string) (string, error)
+	GetEXPFromToken(token string) (time.Time, error)
 }
 
 type AuthServiceInterface interface {

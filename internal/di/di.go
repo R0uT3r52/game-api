@@ -109,11 +109,14 @@ func Injection() fx.Option {
 		func(s domain.GameServiceInterface) web.GameHandlerInterface {
 			return web.NewGameHandler(s)
 		},
+		func(db *pgxpool.Pool) domain.TokenBlacklistRepositoryInterface {
+			return &datasource.TokenBlacklistRepository{Data: db}
+		},
 		func(db *pgxpool.Pool) domain.UserServiceInterface {
 			return &datasource.UserRepository{Data: db}
 		},
-		func(uSvc domain.UserServiceInterface, jwtP domain.JwtProviderInterface) domain.AuthServiceInterface {
-			return &domain.AuthService{UserSvc: uSvc, JwtProvider: jwtP}
+		func(uSvc domain.UserServiceInterface, jwtP domain.JwtProviderInterface, jwtB domain.TokenBlacklistRepositoryInterface) domain.AuthServiceInterface {
+			return &domain.AuthService{UserSvc: uSvc, JwtProvider: jwtP, JwtBlacklistProvider: jwtB}
 		},
 		func(svc domain.AuthServiceInterface) web.UserHandlerInterface {
 			return web.NewUserHandler(svc)

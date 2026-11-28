@@ -38,6 +38,39 @@ func (m *MockUserSvc) SaveUser(ctx context.Context, u User) error {
 	return nil
 }
 
+type MockTokenBlacklistRepo struct {
+	tokens map[string]time.Time
+}
+
+func (m *MockTokenBlacklistRepo) AddToBlacklist(ctx context.Context, jti string, expiresAt time.Time) error {
+	if m.tokens == nil {
+		m.tokens = make(map[string]time.Time)
+	}
+	if _, exists := m.tokens[jti]; exists {
+		return &TokenInBlacklist{JTI: jti}
+	}
+	m.tokens[jti] = expiresAt
+	return nil
+}
+
+func (m *MockTokenBlacklistRepo) IsBlacklisted(ctx context.Context, jti string) (bool, error) {
+	exp, exists := m.tokens[jti]
+	if !exists {
+		return false, nil
+	}
+	return exp.After(time.Now()), nil
+}
+
+func (m *MockTokenBlacklistRepo) DeleteExpired(ctx context.Context) error {
+	now := time.Now()
+	for jti, exp := range m.tokens {
+		if exp.Before(now) {
+			delete(m.tokens, jti)
+		}
+	}
+	return nil
+}
+
 func setupTestJwtProvider(t *testing.T) JwtProviderInterface {
 	t.Helper()
 	t.Setenv("JWT_SECRET", "test-secret-domain-key-12345")
@@ -52,7 +85,8 @@ func TestAuthService_RegisterAndAuthorize(t *testing.T) {
 	ctx := context.Background()
 	userSvc := &MockUserSvc{users: make(map[string]User)}
 	jwtProvider := setupTestJwtProvider(t)
-	authSvc := &AuthService{UserSvc: userSvc, JwtProvider: jwtProvider}
+	blacklist := &MockTokenBlacklistRepo{tokens: make(map[string]time.Time)}
+	authSvc := &AuthService{UserSvc: userSvc, JwtProvider: jwtProvider, JwtBlacklistProvider: blacklist}
 
 	// 1. Success Register
 	req := SignUpRequest{
@@ -267,7 +301,8 @@ func TestAuthService_TokenRefresh(t *testing.T) {
 	ctx := context.Background()
 	userSvc := &MockUserSvc{users: make(map[string]User)}
 	jwtProvider := setupTestJwtProvider(t)
-	authSvc := &AuthService{UserSvc: userSvc, JwtProvider: jwtProvider}
+	blacklist := &MockTokenBlacklistRepo{tokens: make(map[string]time.Time)}
+	authSvc := &AuthService{UserSvc: userSvc, JwtProvider: jwtProvider, JwtBlacklistProvider: blacklist}
 
 	user := User{
 		UUID:         "user-uuid-1234",
@@ -324,6 +359,17 @@ func TestAuthService_TokenRefresh(t *testing.T) {
 		uuid, _ := jwtProvider.GetUUIDFromToken(resp.RefreshToken)
 		if uuid != user.UUID {
 			t.Errorf("Expected UUID %s in refresh token, got %s", user.UUID, uuid)
+		}
+
+		// Reusing old refresh token after rotation must fail
+		_, err = authSvc.UpdateAccessToken(ctx, refreshToken)
+		var invErr *InvalidTokenError
+		if !errors.As(err, &invErr) {
+			t.Errorf("Expected InvalidTokenError reusing rotated refresh token in UpdateAccessToken, got %v", err)
+		}
+		_, err = authSvc.UpdateRefreshToken(ctx, refreshToken)
+		if !errors.As(err, &invErr) {
+			t.Errorf("Expected InvalidTokenError reusing rotated refresh token in UpdateRefreshToken, got %v", err)
 		}
 	})
 

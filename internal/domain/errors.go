@@ -42,6 +42,14 @@ func (e *InvalidTokenError) Error() string {
 	return fmt.Sprintf("invalid token: %s", e.Token)
 }
 
+type TokenInBlacklist struct {
+	JTI string
+}
+
+func (e *TokenInBlacklist) Error() string {
+	return fmt.Sprintf("token with JTI [%s] is in blacklist", e.JTI)
+}
+
 type JwtSecretError struct{}
 
 func (e *JwtSecretError) Error() string {
