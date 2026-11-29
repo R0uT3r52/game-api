@@ -5,9 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
-DROP TABLE IF EXISTS games;
-
-CREATE TABLE games (
+CREATE TABLE IF NOT EXISTS games (
     uuid UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     field JSONB NOT NULL,
     player1_uuid UUID NOT NULL REFERENCES users(uuid),
@@ -27,4 +25,4 @@ CREATE TABLE IF NOT EXISTS tokens_blacklist (
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_tokens_blacklist ON tokens_blacklist(expires_at);
+CREATE INDEX IF NOT EXISTS idx_tokens_blacklist ON tokens_blacklist(expires_at);

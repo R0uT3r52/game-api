@@ -48,7 +48,7 @@ func (h *GameHandler) ListGames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var webModels []GameModel
+	webModels := make([]GameModel, 0, len(ans))
 	for _, s := range ans {
 		var m GameModel
 		m.DomainToWeb(&s)
@@ -83,7 +83,7 @@ func (h *GameHandler) GetCurrentGame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var webModels []GameModel
+	webModels := make([]GameModel, 0, len(sessions))
 	for _, s := range sessions {
 		var m GameModel
 		m.DomainToWeb(&s)
