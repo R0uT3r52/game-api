@@ -207,8 +207,19 @@ func (u *UserHandler) GetUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := u.Service.GetUser(r.Context(), userUUID)
-	if err != nil || user == nil {
+	if err != nil {
+		var valErr *domain.ValidationError
+		if errors.As(err, &valErr) {
+			log.Printf("Invalid user uuid [uuid: %s]: %v", userUUID, err)
+			http.Error(w, "incorrect user uuid", http.StatusBadRequest)
+			return
+		}
 		log.Printf("Failed to get user [uuid: %s]: %v", userUUID, err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	if user == nil {
+		log.Printf("User not found [uuid: %s]", userUUID)
 		http.Error(w, "user not found", http.StatusNotFound)
 		return
 	}

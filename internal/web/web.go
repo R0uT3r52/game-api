@@ -200,6 +200,18 @@ func (h *GameHandler) ConnectGame(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unable to connect (user is already in this game)", http.StatusBadRequest)
 			return
 		}
+		var valErr *domain.ValidationError
+		if errors.As(err, &valErr) {
+			log.Printf("Failed to connect to game [uuid: %s]: %v", req.GameUUID, err)
+			http.Error(w, valErr.Message, http.StatusBadRequest)
+			return
+		}
+		var notFoundErr *domain.GameNotFoundError
+		if errors.As(err, &notFoundErr) {
+			log.Printf("Game not found [uuid: %s]: %v", req.GameUUID, err)
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
 		log.Printf("Failed to connect to game [uuid: %s]: %v", req.GameUUID, err)
 		http.Error(w, "unable to connect to the game", http.StatusInternalServerError)
 		return

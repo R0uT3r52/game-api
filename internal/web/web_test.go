@@ -231,7 +231,7 @@ func TestRace_ConcurrentConnect(t *testing.T) {
 			case http.StatusBadRequest:
 				rejectCount++
 			default:
-				t.Errorf("Unknow status code: %d", resp.StatusCode)
+				t.Errorf("Unknown status code: %d", resp.StatusCode)
 			}
 			mu.Unlock()
 		}(playerID)
@@ -505,6 +505,33 @@ func TestGameHandlerErrorBranches(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("Expected 400 Bad Request on invalid move, got %d", resp.StatusCode)
 	}
+
+	// ConnectGame GameNotFoundError (404)
+	missingConnect, _ := json.Marshal(ConnectGameRequest{GameUUID: "00000000-0000-0000-0000-000000000000"})
+	resp, _ = http.Post(ts.URL+"/game/connect", "application/json", bytes.NewBuffer(missingConnect))
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("Expected 404 Not Found on nonexistent game ConnectGame, got %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	// ConnectGame ValidationError (400)
+	valRepo := &MockErrValGameService{}
+	valHandler := NewGameHandler(valRepo)
+	rec := httptest.NewRecorder()
+	badConnect, _ := json.Marshal(ConnectGameRequest{GameUUID: "not-a-uuid"})
+	req := httptest.NewRequest(http.MethodPost, "/game/connect", bytes.NewBuffer(badConnect))
+	valHandler.ConnectGame(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 Bad Request on ValidationError in ConnectGame, got %d", rec.Code)
+	}
+}
+
+type MockErrValGameService struct {
+	MockErrGameService
+}
+
+func (m *MockErrValGameService) Connect(ctx context.Context, p2UUID, gameUUID string) error {
+	return &domain.ValidationError{Message: "invalid game uuid"}
 }
 
 type MockErrGameService struct{}

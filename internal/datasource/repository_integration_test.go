@@ -14,7 +14,6 @@ import (
 	"game-api/internal/domain"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 )
@@ -160,8 +159,18 @@ func TestUserRepositoryIntegration(t *testing.T) {
 		t.Fatalf("expected nil for missing login, got %+v", missing)
 	}
 
-	if _, err := repo.GetUser(ctx, uuid.NewString()); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("expected pgx.ErrNoRows for missing user UUID, got %v", err)
+	missingUser, err := repo.GetUser(ctx, uuid.NewString())
+	if err != nil {
+		t.Fatalf("GetUser(missing) unexpected error: %v", err)
+	}
+	if missingUser != nil {
+		t.Fatalf("expected nil for missing user UUID, got %+v", missingUser)
+	}
+
+	_, err = repo.GetUser(ctx, "not-a-uuid")
+	var valErr *domain.ValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected *domain.ValidationError for invalid user UUID, got %v", err)
 	}
 
 	dup := domain.User{
@@ -230,6 +239,13 @@ func TestGameRepositoryCRUDAndQueriesIntegration(t *testing.T) {
 	var notFound *domain.GameNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("expected *domain.GameNotFoundError, got %v", err)
+	}
+
+	// Invalid game UUID returns *domain.ValidationError
+	_, err = gameRepo.Load(ctx, "not-a-uuid")
+	var valErr *domain.ValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected *domain.ValidationError for invalid game UUID, got %v", err)
 	}
 
 	// Bot game (Waiting but IsWithBot=true should not appear in ListAvailable)
@@ -363,6 +379,13 @@ func TestConnectPlayerIntegration(t *testing.T) {
 	var notFound *domain.GameNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("expected *domain.GameNotFoundError, got %v", err)
+	}
+
+	// Invalid game UUID -> *domain.ValidationError
+	err = gameRepo.ConnectPlayer(ctx, "not-a-uuid", p2.UUID)
+	var valErr *domain.ValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected *domain.ValidationError for invalid game UUID, got %v", err)
 	}
 
 	gameID := uuid.NewString()

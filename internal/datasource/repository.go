@@ -55,7 +55,7 @@ func (r *GameRepository) WithTx(ctx context.Context, fn func(txRepo domain.GameR
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
 	txRepo := &GameRepository{
 		Data: r.Data,
@@ -69,11 +69,17 @@ func (r *GameRepository) WithTx(ctx context.Context, fn func(txRepo domain.GameR
 	return tx.Commit(ctx)
 }
 
-func (r *GameRepository) LoadForUpdate(ctx context.Context, uuid string) (*domain.Session, error) {
-	sql := `SELECT * FROM games WHERE uuid=$1 FOR UPDATE;`
+func isInvalidUUIDError(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "22P02"
+}
 
+func (r *GameRepository) loadGameByUUID(ctx context.Context, sql, uuid string) (*domain.Session, error) {
 	rows, err := r.conn().Query(ctx, sql, uuid)
 	if err != nil {
+		if isInvalidUUIDError(err) {
+			return nil, &domain.ValidationError{Message: "invalid game uuid"}
+		}
 		return nil, err
 	}
 
@@ -82,10 +88,17 @@ func (r *GameRepository) LoadForUpdate(ctx context.Context, uuid string) (*domai
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, &domain.GameNotFoundError{UUID: uuid}
 		}
+		if isInvalidUUIDError(err) {
+			return nil, &domain.ValidationError{Message: "invalid game uuid"}
+		}
 		return nil, err
 	}
 
 	return ToDomain(&model), nil
+}
+
+func (r *GameRepository) LoadForUpdate(ctx context.Context, uuid string) (*domain.Session, error) {
+	return r.loadGameByUUID(ctx, `SELECT * FROM games WHERE uuid=$1 FOR UPDATE;`, uuid)
 }
 
 func (r *GameRepository) GetLeaderboard(ctx context.Context, limit int64) ([]domain.LeaderBoard, error) {
@@ -219,10 +232,12 @@ func (r *GameRepository) ConnectPlayer(ctx context.Context, gameUUID, player2UUI
 
 	tag, err := r.conn().Exec(ctx, sql, player2UUID, domain.Turn, domain.Nought, gameUUID, domain.Waiting)
 	if err != nil {
+		if isInvalidUUIDError(err) {
+			return &domain.ValidationError{Message: "invalid game uuid"}
+		}
 		return err
 	}
 
-	// Player connection successful
 	if tag.RowsAffected() == 1 {
 		return nil
 	}
@@ -277,38 +292,28 @@ func (r *GameRepository) Save(ctx context.Context, game *domain.Session) error {
 }
 
 func (r *GameRepository) Load(ctx context.Context, uuid string) (*domain.Session, error) {
-
-	sql := `SELECT * FROM games WHERE uuid=$1`
-
-	rows, err := r.conn().Query(ctx, sql, uuid)
-	if err != nil {
-		return nil, err
-	}
-
-	model, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[GameModel])
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, &domain.GameNotFoundError{UUID: uuid}
-		}
-		return nil, err
-	}
-
-	return ToDomain(&model), nil
+	return r.loadGameByUUID(ctx, `SELECT * FROM games WHERE uuid=$1`, uuid)
 }
 
 func (ur *UserRepository) GetUser(ctx context.Context, uuid string) (*domain.User, error) {
-	// db user => domain User
-
-	// ctx := context.Background()
 	sql := `SELECT uuid, login, password_hash, created_at FROM users WHERE uuid=$1`
 
 	rows, err := ur.Data.Query(ctx, sql, uuid)
 	if err != nil {
+		if isInvalidUUIDError(err) {
+			return nil, &domain.ValidationError{Message: "invalid user uuid"}
+		}
 		return nil, err
 	}
 
 	model, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[UserModel])
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if isInvalidUUIDError(err) {
+			return nil, &domain.ValidationError{Message: "invalid user uuid"}
+		}
 		return nil, err
 	}
 

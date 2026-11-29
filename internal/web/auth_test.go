@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"game-api/internal/di"
 	"game-api/internal/domain"
 	"game-api/internal/web"
@@ -17,10 +18,14 @@ import (
 )
 
 type MockUserService struct {
-	users map[string]domain.User
+	users  map[string]domain.User
+	getErr error
 }
 
 func (m *MockUserService) GetUser(ctx context.Context, id string) (*domain.User, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
 	u, ok := m.users[id]
 	if !ok {
 		return nil, nil
@@ -456,4 +461,24 @@ func TestAuthEdgeCases(t *testing.T) {
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("Expected status 405 Method Not Allowed on GET /refresh-acc, got %d", rec.Code)
 	}
+
+	// 11. GetUser with ValidationError (invalid UUID -> 400) and unexpected error (500)
+	userSvc.getErr = &domain.ValidationError{Message: "invalid user uuid"}
+	req = httptest.NewRequest(http.MethodGet, "/user/not-a-uuid", nil)
+	req.SetPathValue("uuid", "not-a-uuid")
+	rec = httptest.NewRecorder()
+	handler.GetUser(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("Expected status 400 Bad Request on invalid user uuid, got %d", rec.Code)
+	}
+
+	userSvc.getErr = errors.New("db failure")
+	req = httptest.NewRequest(http.MethodGet, "/user/00000000-0000-0000-0000-000000000000", nil)
+	req.SetPathValue("uuid", "00000000-0000-0000-0000-000000000000")
+	rec = httptest.NewRecorder()
+	handler.GetUser(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("Expected status 500 Internal Server Error on db error in GetUser, got %d", rec.Code)
+	}
+	userSvc.getErr = nil
 }
